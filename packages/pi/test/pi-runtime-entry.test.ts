@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 
 const runPiSessionImport = mock();
 const runPiMessageSync = mock();
+
+const actualPiModule = { ...(await import("../src/index.js")) };
 
 mock.module("../src/index.js", () => ({
   handleMessageEnd: <T>(entry: T) => entry,
@@ -10,6 +12,10 @@ mock.module("../src/index.js", () => ({
   runPiSessionImport,
   serializePiBridgeState: (state: unknown) => JSON.stringify(state),
 }));
+
+afterAll(() => {
+  mock.module("../src/index.js", () => actualPiModule);
+});
 
 describe("pi runtime entry", () => {
   beforeEach(() => {
