@@ -11,6 +11,25 @@ export interface OpenCodeMessageRow {
 
 const fields = "id, type, seq, time_created, time_updated, data";
 
+function readMessageData(db: DatabaseSync, version: string, sessionId: string) {
+  const parts =
+    version === "2.4.2"
+      ? db.prepare(
+          "SELECT data FROM session_part WHERE session_id = ? AND message_id = ? ORDER BY ordinal",
+        )
+      : undefined;
+  return (row: { id: unknown; type: unknown; data: unknown }): string => {
+    const data = String(row.data);
+    if (!parts || row.type !== "assistant") return data;
+    const blocks = parts.all(sessionId, String(row.id));
+    if (!blocks.length) return data;
+    return JSON.stringify({
+      ...JSON.parse(data),
+      content: blocks.map((block) => JSON.parse(String(block.data))),
+    });
+  };
+}
+
 function sameRow(a: OpenCodeMessageRow, b: OpenCodeMessageRow): boolean {
   return (
     a.id === b.id &&
@@ -36,6 +55,8 @@ export function readOpenCodeRows(
         `SELECT ${fields} FROM session_message WHERE session_id = ? ORDER BY seq`,
       )
       .all(sessionId) as unknown as OpenCodeMessageRow[];
+    const messageData = readMessageData(db, version, sessionId);
+    for (const row of rows) row.data = messageData(row);
     const cursor = db
       .prepare("SELECT seq FROM event_sequence WHERE aggregate_id = ?")
       .get(sessionId)?.seq;
@@ -81,12 +102,19 @@ export function visitOpenCodeSessionRows(
       typeof session.time_updated !== "number"
     )
       throw new Error("OpenCode session does not exist");
+    const messageData = readMessageData(db, version, sessionId);
     for (const row of db
       .prepare(
         "SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY seq",
       )
       .iterate(sessionId)) {
-      visit({ ...JSON.parse(String(row.data)), type: row.type, id: row.id });
+      visit({
+        ...JSON.parse(
+          messageData({ id: row.id, type: row.type, data: row.data }),
+        ),
+        type: row.type,
+        id: row.id,
+      });
     }
     return {
       directory: session.directory,
@@ -143,7 +171,7 @@ export function verifyOpenCodeSeedRows(
 }
 
 function checkVersion(version: string) {
-  if (version !== "2.3.0" && version !== "2.3.2")
+  if (!["2.3.0", "2.3.2", "2.4.2"].includes(version))
     throw new Error("Unsupported OpenCode version");
 }
 
@@ -167,6 +195,8 @@ export function appendOpenCodeMessages(
         `SELECT ${fields} FROM session_message WHERE session_id = ? ORDER BY seq`,
       )
       .all(sessionId) as unknown as OpenCodeMessageRow[];
+    const messageData = readMessageData(db, version, sessionId);
+    for (const row of current) row.data = messageData(row);
     const desired = [...baseline, ...appended];
     if (
       current.length === desired.length &&

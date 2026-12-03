@@ -1650,7 +1650,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const version = opencode(["--version"])
       .trim()
       .replace(/^opencode v/, "");
-    if (version !== "2.3.0" && version !== "2.3.2")
+    if (!["2.3.0", "2.3.2", "2.4.2"].includes(version))
       throw new Error("Unsupported OpenCode version");
 
     const importVerified = async (
@@ -1795,7 +1795,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     })
       .trim()
       .replace(/^opencode v/, "");
-    if (version !== "2.3.0" && version !== "2.3.2")
+    if (!["2.3.0", "2.3.2", "2.4.2"].includes(version))
       throw new Error("Unsupported OpenCode version");
     const sync = async (id: string) => {
       const { tool, write, returned } = await syncOpenCodeSession({

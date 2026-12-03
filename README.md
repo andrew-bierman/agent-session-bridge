@@ -221,7 +221,7 @@ Files are processed in argument order. The command reports a rejection by
 argument number, continues through the batch, and returns a nonzero status if
 any file was rejected. A preview does not check destination conflicts.
 
-For a copied OpenCode 2.3.0 or 2.3.2 database, preview all native sessions
+For a copied OpenCode 2.3.0, 2.3.2, or 2.4.2 database, preview all native sessions
 without generating individual export files:
 
 ```sh
@@ -249,7 +249,7 @@ imports from OpenCode without writing to its store. For a session whose
 original project is gone, pass `--target-cwd /path/to/existing/project` to
 place its native mirror in that directory. Future imports reuse that location.
 
-To rehearse the return path on a disposable OpenCode 2.3.0 or 2.3.2
+To rehearse the return path on a disposable OpenCode 2.3.0, 2.3.2, or 2.4.2
 database, finish a text turn in the linked Codex mirror and stop both
 clients before running:
 
@@ -294,7 +294,7 @@ written mirrors even though the registry was never updated.
 
 To create a native OpenCode session from a Codex, Claude Code, or
 Pi transcript, run this from the intended project directory against a
-disposable OpenCode 2.3.0 or 2.3.2 database:
+disposable OpenCode 2.3.0, 2.3.2, or 2.4.2 database:
 
 ```sh
 agent-session-bridge seed-opencode codex /path/to/rollout.jsonl /path/to/opencode.db
