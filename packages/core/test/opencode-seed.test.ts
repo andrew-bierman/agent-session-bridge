@@ -287,7 +287,7 @@ it("preserves standalone Codex tool records with JSON arguments and raw custom i
   ]);
 });
 
-it.runIf(process.env.TEST_OPENCODE === "1").each(fixtures)(
+it.skipIf(process.env.TEST_OPENCODE !== "1").each(fixtures)(
   "seeds and syncs %s under its original ID without duplicating history",
   (tool, name) => {
     root = mkdtempSync(join(tmpdir(), "bridge-native-seed-"));

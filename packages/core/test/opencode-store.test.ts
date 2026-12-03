@@ -19,7 +19,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
-  returnCodexTurnsToOpenCode,
   syncSourceSessionToTargets,
 } from "../src/runtime.js";
 import { describe, expect, it } from "bun:test";
@@ -156,7 +155,7 @@ it("keeps settled tool inputs and results as historical text in the Codex mirror
   }
 });
 
-describe.runIf(process.env.TEST_OPENCODE === "1")(
+describe.skipIf(process.env.TEST_OPENCODE !== "1")(
   "OpenCode native store",
   () => {
     it("reopens the original session with an appended turn and rejects divergent writes", async () => {
@@ -411,15 +410,16 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
             }) + "\n",
           );
         }
-        const sendBack = () =>
-          returnCodexTurnsToOpenCode({
-            registryPath: join(root, ".agent-session-bridge", "registry.json"),
-            codexSessionId: codex.targetSessionId,
-            databasePath: path,
-            version,
-          });
-        expect(await sendBack()).toBe(live ? 2 : 1);
-        expect(await sendBack()).toBe(0);
+        const cli = fileURLToPath(
+          new URL("../../../bin/agent-session-bridge", import.meta.url),
+        );
+        const sendBack = () => execFileSync(
+          "node",
+          [cli, "return-to-opencode", codex.targetSessionId, path],
+          options,
+        );
+        expect(sendBack()).toContain(`OpenCode: ${live ? 2 : 1} messages appended`);
+        expect(sendBack()).toContain("OpenCode: 0 messages appended");
         await promisify(execFile)(
           "opencode",
           [
@@ -452,12 +452,9 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         expect(JSON.stringify(resumed.messages)).toContain(
           "Offline continuation",
         );
-        const cli = fileURLToPath(
-          new URL("../../../bin/agent-session-bridge", import.meta.url),
-        );
         const syncCommand = () =>
           execFileSync(
-            process.execPath,
+            "node",
             [cli, "sync-opencode", id, path],
             options,
           );
@@ -469,7 +466,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         mkdirSync(lock);
         try {
           const denied = await promisify(execFile)(
-            process.execPath,
+            "node",
             [cli, "sync-opencode", id, path],
             options,
           ).then(
@@ -526,7 +523,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
           opencode("session", "export", "--standalone", id),
         );
         const rejected = await promisify(execFile)(
-          process.execPath,
+          "node",
           [cli, "sync-opencode", id, path],
           options,
         ).then(
@@ -581,7 +578,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         rmSync(source);
         const seed = () =>
           execFileSync(
-            process.execPath,
+            "node",
             [cli, "seed-opencode", "codex", archive, path],
             options,
           );
@@ -597,7 +594,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         writeFileSync(source, original);
         rmSync(archive);
         const outboundBeforeRelink = execFileSync(
-          process.execPath,
+          "node",
           [cli, "sync-opencode", seededId, path, "--outbound-only"],
           options,
         );
@@ -630,7 +627,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         );
         const syncSeed = () =>
           execFileSync(
-            process.execPath,
+            "node",
             [cli, "sync-opencode", seededId, path],
             options,
           );
@@ -662,7 +659,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         );
         const outbound = () =>
           execFileSync(
-            process.execPath,
+            "node",
             [cli, "sync-opencode", seededId, path, "--outbound-only"],
             options,
           );
@@ -693,7 +690,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         );
         const runBatch = () =>
           promisify(execFile)(
-            process.execPath,
+            "node",
             [cli, "sync-opencode", "--all", path],
             options,
           ).then(
@@ -720,7 +717,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
           { type: "text", text: "Batch sync reaches the second session" },
         ]);
         const preview = execFileSync(
-          process.execPath,
+          "node",
           [cli, "import-opencode", "--database", path, "--dry-run"],
           options,
         );
@@ -728,7 +725,7 @@ describe.runIf(process.env.TEST_OPENCODE === "1")(
         expect(preview).toContain(`OpenCode ${seededId}:`);
         const canary = (...flags: string[]) =>
           execFileSync(
-            process.execPath,
+            "node",
             [cli, "import-opencode", "--database", path, seededId, ...flags],
             options,
           );

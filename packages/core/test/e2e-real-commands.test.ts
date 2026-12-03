@@ -447,7 +447,7 @@ async function runToolPrompt(
   });
 }
 
-describe.runIf(realAgentsEnabled)("real command end to end", () => {
+describe.skipIf(!realAgentsEnabled)("real command end to end", () => {
   it("round-trips every ordered tool pair with real commands and native session files", async () => {
     for (const [sourceTool, targetTool] of pairs) {
       const context = await makePairContext(sourceTool, targetTool);
