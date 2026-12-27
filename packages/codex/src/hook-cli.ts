@@ -6,6 +6,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  summarizeHookResult,
+  writeHookStateFile,
+} from "../../core/src/index.js";
+import {
   parseCodexHookPayload,
   runCodexSessionStart,
   runCodexStop,
@@ -35,43 +39,23 @@ export async function runHook(
         ? await runCodexSessionStart(payload)
         : await runCodexStop(payload);
 
-    await fs.mkdir(stateDir, { recursive: true });
-    await fs.writeFile(
-      join(stateDir, `${event}.json`),
-      JSON.stringify(
-        {
-          event,
-          receivedAt,
-          payload,
-          result,
-        },
-        null,
-        2,
-      ),
-      "utf8",
-    );
+    await writeHookStateFile(join(stateDir, `${event}.json`), {
+      event,
+      receivedAt,
+      payload,
+      result: summarizeHookResult(result),
+    });
+    await fs
+      .rm(join(stateDir, `${event}.error.json`), { force: true })
+      .catch(() => {});
     return 0;
   } catch (error) {
-    // Recording the failure is best effort: a hook must never fail the agent.
-    try {
-      await fs.mkdir(stateDir, { recursive: true });
-      await fs.writeFile(
-        join(stateDir, `${event}.error.json`),
-        JSON.stringify(
-          {
-            event,
-            receivedAt,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          null,
-          2,
-        ),
-        "utf8",
-      );
-    } catch {
-      // Nothing else to do; the exit code stays 0.
-    }
-
+    await writeHookStateFile(join(stateDir, `${event}.error.json`), {
+      event,
+      receivedAt,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    // Never block Codex from continuing because of bridge hook issues.
     return 0;
   }
 }
@@ -80,7 +64,11 @@ const isMain =
   process.argv[1] != null && fileURLToPath(import.meta.url) === process.argv[1];
 
 if (isMain) {
-  runHook().then((code) => {
-    process.exitCode = code;
-  });
+  runHook()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch(() => {
+      process.exitCode = 0;
+    });
 }

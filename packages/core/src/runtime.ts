@@ -451,11 +451,46 @@ async function upsertCodexThreadIndex(params: {
   const insertValues = requestedAssignments.map(
     (assignment) => assignment.valueSql,
   );
+  const recencyColumns = new Set([
+    "updated_at",
+    "updated_at_ms",
+    "recency_at",
+    "recency_at_ms",
+  ]);
+  const backfillColumns = new Set([
+    "title",
+    "first_user_message",
+    "preview",
+    "has_user_event",
+  ]);
+  const canBackfillFromFirstMessage =
+    availableColumns.has("first_user_message");
   const updateAssignments = requestedAssignments
-    .filter((assignment) => assignment.column !== "id")
-    .map(
-      (assignment) => `${assignment.column} = excluded.${assignment.column}`,
-    );
+    .filter((assignment) => {
+      if (assignment.column === "rollout_path") {
+        return true;
+      }
+      if (recencyColumns.has(assignment.column)) {
+        return true;
+      }
+      if (
+        canBackfillFromFirstMessage &&
+        backfillColumns.has(assignment.column)
+      ) {
+        return true;
+      }
+      return false;
+    })
+    .map((assignment) => {
+      const col = assignment.column;
+      if (col === "rollout_path") {
+        return "rollout_path = excluded.rollout_path";
+      }
+      if (recencyColumns.has(col)) {
+        return `${col} = MAX(COALESCE(threads.${col}, 0), excluded.${col})`;
+      }
+      return `${col} = CASE WHEN COALESCE(threads.first_user_message, '') = '' AND excluded.first_user_message != '' THEN excluded.${col} ELSE threads.${col} END`;
+    });
 
   if (
     insertColumns.length === 0 ||
@@ -1304,7 +1339,7 @@ async function appendToCodexMirror(
     nextWatermarks = applySyncDecision(nextWatermarks, decision);
   }
 
-  if (hasMeta) {
+  if (hasMeta && appendedCount > 0) {
     const { title, firstUserMessage } =
       extractCodexThreadTitleAndFirstUserMessage(chunks);
     const createdAt = chunks[0]?.message.timestamp ?? new Date().toISOString();
@@ -1361,7 +1396,12 @@ function linkedImportOffset(
   );
 }
 
-function isProcessAlive(pid: number): boolean {
+const REGISTRY_LOCK_STALE_MS = 60_000;
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
   try {
     process.kill(pid, 0);
     return true;
@@ -1370,46 +1410,91 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-// The lock directory records its owner so a lock left behind by a crashed or
-// killed process is reclaimed instead of blocking every later sync forever.
-async function acquireRegistryWriteLock(lockPath: string): Promise<void> {
-  const locked = () =>
-    new Error(
-      "Bridge registry write is locked; retry when the other operation finishes",
-    );
-  for (let attempt = 0; ; attempt += 1) {
+async function isRegistryLockStale(lockPath: string): Promise<boolean> {
+  try {
+    const ownerRaw = await readFile(join(lockPath, "owner.json"), "utf8");
+    const owner = JSON.parse(ownerRaw) as {
+      pid?: unknown;
+      acquiredAt?: unknown;
+    };
+    if (typeof owner.pid === "number" && !isPidAlive(owner.pid)) {
+      return true;
+    }
+    if (
+      typeof owner.acquiredAt === "number" &&
+      Date.now() - owner.acquiredAt > REGISTRY_LOCK_STALE_MS
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
     try {
-      await mkdir(lockPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const owner = Number(
-        await readFile(join(lockPath, "owner"), "utf8").catch(() => ""),
+      const legacyOwner = Number(
+        await readFile(join(lockPath, "owner"), "utf8"),
       );
-      if (attempt > 0 || !(owner > 0) || isProcessAlive(owner)) throw locked();
-      await rm(lockPath, { recursive: true, force: true });
-      continue;
+      if (legacyOwner > 0 && !isPidAlive(legacyOwner)) {
+        return true;
+      }
+      if (legacyOwner > 0) {
+        return false;
+      }
+    } catch {
+      // Fall back to directory mtime check below.
     }
     try {
-      await writeFile(join(lockPath, "owner"), String(process.pid), "utf8");
-    } catch (error) {
-      await rm(lockPath, { recursive: true, force: true });
-      throw error;
+      const info = await stat(lockPath);
+      return Date.now() - info.mtimeMs > REGISTRY_LOCK_STALE_MS;
+    } catch {
+      return false;
     }
-    return;
   }
 }
 
-async function withRegistryWriteLock<T>(
+export async function withRegistryWriteLock<T>(
   registryPath: string,
   run: () => Promise<T>,
 ): Promise<T> {
   const lockPath = `${registryPath}.write-lock`;
   await mkdir(dirname(registryPath), { recursive: true });
-  await acquireRegistryWriteLock(lockPath);
+
+  const acquire = async () => {
+    await mkdir(lockPath);
+    await writeFile(
+      join(lockPath, "owner.json"),
+      JSON.stringify({ pid: process.pid, acquiredAt: Date.now() }),
+      "utf8",
+    ).catch(() => {});
+  };
+
+  try {
+    await acquire();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
+    if (await isRegistryLockStale(lockPath)) {
+      await rm(lockPath, { recursive: true, force: true }).catch(() => {});
+      try {
+        await acquire();
+      } catch (retryError) {
+        if ((retryError as NodeJS.ErrnoException).code === "EEXIST") {
+          throw new Error(
+            "Bridge registry write is locked; retry when the other operation finishes",
+          );
+        }
+        throw retryError;
+      }
+    } else {
+      throw new Error(
+        "Bridge registry write is locked; retry when the other operation finishes",
+      );
+    }
+  }
+
   try {
     return await run();
   } finally {
-    await rm(lockPath, { recursive: true, force: true });
+    await rm(lockPath, { recursive: true, force: true }).catch(() => {});
   }
 }
 

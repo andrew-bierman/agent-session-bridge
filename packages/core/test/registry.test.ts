@@ -44,11 +44,37 @@ describe("registry helpers", () => {
 
     await saveRegistry("/state/registry.json", emptyRegistry(), fs);
 
-    expect(writes).toEqual([
-      "mkdir:/state",
-      "write:/state/registry.json.tmp:true",
-      "rename:/state/registry.json.tmp->/state/registry.json",
-    ]);
+    expect(writes[0]).toBe("mkdir:/state");
+    expect(writes[1]).toMatch(
+      /^write:\/state\/registry\.json\.\d+\.[0-9a-f-]+\.tmp:true$/,
+    );
+    expect(writes[2]).toMatch(
+      /^rename:\/state\/registry\.json\.\d+\.[0-9a-f-]+\.tmp->\/state\/registry\.json$/,
+    );
+  });
+
+  it("cleans up the unique temp file when rename fails", async () => {
+    const unlinked: string[] = [];
+    const fs = {
+      async mkdir() {},
+      async writeFile() {},
+      async rename() {
+        throw new Error("rename failed");
+      },
+      async unlink(path: string) {
+        unlinked.push(path);
+      },
+    } satisfies Pick<FileSystemLike, "mkdir" | "writeFile" | "rename"> & {
+      unlink: (path: string) => Promise<void>;
+    };
+
+    await expect(
+      saveRegistry("/state/registry.json", emptyRegistry(), fs),
+    ).rejects.toThrow("rename failed");
+    expect(unlinked).toHaveLength(1);
+    expect(unlinked[0]).toMatch(
+      /^\/state\/registry\.json\.\d+\.[0-9a-f-]+\.tmp$/,
+    );
   });
 
   it("finds a conversation by project key", () => {

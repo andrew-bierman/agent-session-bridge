@@ -1,3 +1,6 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "./path-utils.js";
+
 export async function withRetry<T>(
   action: () => Promise<T>,
   attempts = 3,
@@ -56,5 +59,45 @@ export async function nonBlockingMirrorWrite(
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };
+  }
+}
+
+export function summarizeHookResult(result: unknown): unknown {
+  if (!result || typeof result !== "object") {
+    return result;
+  }
+  const record = result as Record<string, unknown>;
+  if ("snapshot" in record || "registry" in record) {
+    const conversation = record.conversation as
+      { bridgeSessionId?: string } | undefined;
+    const snapshot = record.snapshot as
+      | {
+          sourceTool?: string;
+          sourceSessionId?: string;
+          chunks?: unknown[];
+        }
+      | undefined;
+    return {
+      conversationId: conversation?.bridgeSessionId,
+      sourceTool: snapshot?.sourceTool,
+      sourceSessionId: snapshot?.sourceSessionId,
+      chunkCount: Array.isArray(snapshot?.chunks) ? snapshot.chunks.length : 0,
+      writes: record.writes,
+      skipped: record.skipped,
+      reason: record.reason,
+    };
+  }
+  return result;
+}
+
+export async function writeHookStateFile(
+  path: string,
+  payload: unknown,
+): Promise<void> {
+  try {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, JSON.stringify(payload, null, 2), "utf8");
+  } catch {
+    // Never block the host tool from continuing because of hook state I/O issues.
   }
 }

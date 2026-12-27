@@ -988,6 +988,126 @@ CREATE TABLE threads (
     expect(indexedRow).toContain("Fix auth");
     expect(indexedRow).toContain("vscode");
   });
+
+  it("preserves Codex thread title, preview, and live state across incremental assistant-only syncs", async () => {
+    const { homeDir, projectDir, registryPath } = await makeTempWorkspace();
+    const piSessionPath = join(
+      homeDir,
+      ".pi",
+      "agent",
+      "sessions",
+      "--demo-project-source--",
+      "pi-session.jsonl",
+    );
+    const codexDir = join(homeDir, ".codex");
+    const stateDbPath = join(codexDir, "state_5.sqlite");
+
+    await mkdir(codexDir, { recursive: true });
+    execFileSync("sqlite3", [
+      stateDbPath,
+      `
+CREATE TABLE threads (
+    id TEXT PRIMARY KEY,
+    rollout_path TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    model_provider TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    title TEXT NOT NULL,
+    sandbox_policy TEXT NOT NULL,
+    approval_mode TEXT NOT NULL,
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    has_user_event INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    archived_at INTEGER,
+    git_sha TEXT,
+    git_branch TEXT,
+    git_origin_url TEXT,
+    cli_version TEXT NOT NULL DEFAULT '',
+    first_user_message TEXT NOT NULL DEFAULT '',
+    preview TEXT NOT NULL DEFAULT '',
+    agent_nickname TEXT,
+    agent_role TEXT,
+    memory_mode TEXT NOT NULL DEFAULT 'enabled'
+);
+      `,
+    ]);
+
+    await writeAdjustedFixture(
+      join(fixturesDir, "pi-session.jsonl"),
+      piSessionPath,
+      projectDir,
+    );
+
+    const first = await syncSourceSessionToTargets({
+      sourceTool: "pi",
+      sourcePath: piSessionPath,
+      registryPath,
+      homeDir,
+      now: new Date("2026-04-05T10:05:00.000Z"),
+    });
+    const codexId = first.conversation.mirrors.codex?.nativeId!;
+
+    // Simulate live Codex updating tokens_used, archived, and model after resume.
+    execFileSync("sqlite3", [
+      stateDbPath,
+      `UPDATE threads SET tokens_used = 4200, archived = 1, approval_mode = 'on-request' WHERE id='${codexId}';`,
+    ]);
+
+    // Append an assistant-only entry (no user message in this incremental batch).
+    const existing = await readFile(piSessionPath, "utf8");
+    const assistantFollowUp = JSON.stringify({
+      type: "message",
+      id: "msg-assistant-followup",
+      parentId: "2",
+      timestamp: "2026-04-05T10:06:00.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Follow-up assistant note." }],
+      },
+    });
+    await writeFile(
+      piSessionPath,
+      `${existing.trimEnd()}\n${assistantFollowUp}\n`,
+    );
+
+    await syncSourceSessionToTargets({
+      sourceTool: "pi",
+      sourcePath: piSessionPath,
+      registryPath,
+      homeDir,
+      now: new Date("2026-04-05T10:06:05.000Z"),
+    });
+
+    const row = execFileSync("sqlite3", [
+      stateDbPath,
+      `select title || '|' || first_user_message || '|' || preview || '|' || tokens_used || '|' || archived || '|' || approval_mode from threads where id='${codexId}';`,
+    ])
+      .toString()
+      .trim();
+
+    expect(row).toBe("Fix auth|Fix auth|Fix auth|4200|1|on-request");
+  });
+
+  it("recovers a stale registry write-lock left by a dead PID", async () => {
+    const { rootDir, registryPath } = await makeTempWorkspace();
+    const { withRegistryWriteLock } = await import("../src/index.js");
+    const lockPath = `${registryPath}.write-lock`;
+    await mkdir(lockPath, { recursive: true });
+    await writeFile(
+      join(lockPath, "owner.json"),
+      JSON.stringify({ pid: 99999999, acquiredAt: Date.now() }),
+      "utf8",
+    );
+
+    const ran = await withRegistryWriteLock(registryPath, async () => {
+      // Also verify cleanup doesn't fail if lock dir is already gone.
+      return "recovered";
+    });
+    expect(ran).toBe("recovered");
+    expect(rootDir).toBeTruthy();
+  });
 });
 
 it("keeps compressed Codex rollouts byte-for-byte intact when OpenCode advances", async () => {

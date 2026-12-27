@@ -123,6 +123,13 @@ export default function agentSessionBridge(pi: ExtensionAPI) {
     mirrorSessionId: string,
     mirrorPath: string,
   ) => {
+    if (
+      state?.mirrorSessionId === mirrorSessionId &&
+      state?.mirrorPath === mirrorPath
+    ) {
+      updateStatus(ctx);
+      return;
+    }
     state = {
       mirrorSessionId,
       mirrorPath,
@@ -173,14 +180,9 @@ export default function agentSessionBridge(pi: ExtensionAPI) {
     const claudeMirror = result.conversation.mirrors.claude;
     if (claudeMirror) {
       saveTrackedMirror(ctx, claudeMirror.nativeId, claudeMirror.sessionPath);
-    } else if (state) {
-      state = {
-        ...state,
-        updatedAt: new Date().toISOString(),
-      };
-      persistState(pi, state);
+    } else {
+      updateStatus(ctx);
     }
-    updateStatus(ctx);
   };
 
   pi.on("session_start", async (_event, ctx) => refreshImports(ctx));
