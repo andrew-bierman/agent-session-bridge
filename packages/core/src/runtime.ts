@@ -8,7 +8,7 @@ import {
   readFile,
   readdir,
   rename,
-  rmdir,
+  rm,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -1361,26 +1361,55 @@ function linkedImportOffset(
   );
 }
 
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+// The lock directory records its owner so a lock left behind by a crashed or
+// killed process is reclaimed instead of blocking every later sync forever.
+async function acquireRegistryWriteLock(lockPath: string): Promise<void> {
+  const locked = () =>
+    new Error(
+      "Bridge registry write is locked; retry when the other operation finishes",
+    );
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await mkdir(lockPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const owner = Number(
+        await readFile(join(lockPath, "owner"), "utf8").catch(() => ""),
+      );
+      if (attempt > 0 || !(owner > 0) || isProcessAlive(owner)) throw locked();
+      await rm(lockPath, { recursive: true, force: true });
+      continue;
+    }
+    try {
+      await writeFile(join(lockPath, "owner"), String(process.pid), "utf8");
+    } catch (error) {
+      await rm(lockPath, { recursive: true, force: true });
+      throw error;
+    }
+    return;
+  }
+}
+
 async function withRegistryWriteLock<T>(
   registryPath: string,
   run: () => Promise<T>,
 ): Promise<T> {
   const lockPath = `${registryPath}.write-lock`;
   await mkdir(dirname(registryPath), { recursive: true });
-  try {
-    await mkdir(lockPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      throw new Error(
-        "Bridge registry write is locked; retry when the other operation finishes",
-      );
-    }
-    throw error;
-  }
+  await acquireRegistryWriteLock(lockPath);
   try {
     return await run();
   } finally {
-    await rmdir(lockPath);
+    await rm(lockPath, { recursive: true, force: true });
   }
 }
 
@@ -2363,6 +2392,26 @@ async function belongsToProject(
   );
 }
 
+// Session directories can hold thousands of transcripts; reading them all at
+// once exhausts file descriptors and memory.
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  map: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await map(items[index]!);
+      }
+    }),
+  );
+  return results;
+}
+
 export async function listSessionCandidatesForProject(
   tool: ToolName,
   projectKey: string,
@@ -2376,10 +2425,8 @@ export async function listSessionCandidatesForProject(
         ? await walkJsonlFiles(join(homeDir, ".claude", "projects"))
         : await walkJsonlFiles(join(homeDir, ".codex", "sessions"));
   const candidates = (
-    await Promise.all(
-      files.map((path) =>
-        readSessionCandidate(tool, path, canonicalProjectKey),
-      ),
+    await mapWithConcurrency(files, 8, (path) =>
+      readSessionCandidate(tool, path, canonicalProjectKey),
     )
   )
     .filter(isSessionCandidate)

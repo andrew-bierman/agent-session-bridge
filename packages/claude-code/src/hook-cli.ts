@@ -57,20 +57,25 @@ export async function runHook(
 
     return 0;
   } catch (error) {
-    await fs.mkdir(stateDir, { recursive: true });
-    await fs.writeFile(
-      join(stateDir, `${event}.error.json`),
-      JSON.stringify(
-        {
-          event,
-          receivedAt,
-          error: error instanceof Error ? error.message : String(error),
-        },
-        null,
-        2,
-      ),
-      "utf8",
-    );
+    // Recording the failure is best effort: a hook must never fail the agent.
+    try {
+      await fs.mkdir(stateDir, { recursive: true });
+      await fs.writeFile(
+        join(stateDir, `${event}.error.json`),
+        JSON.stringify(
+          {
+            event,
+            receivedAt,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+    } catch {
+      // Nothing else to do; the exit code stays 0.
+    }
 
     return 0;
   }
