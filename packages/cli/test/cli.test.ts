@@ -1309,4 +1309,51 @@ CREATE TABLE threads (
     });
     expect(repaired[2]?.message?.content).toBe("real prompt");
   });
+
+  it("uses updateRegistry in link so concurrent registry additions are preserved", async () => {
+    const staleRegistry: BridgeRegistry = {
+      version: 1,
+      conversations: [],
+    };
+    const liveRegistry: BridgeRegistry = {
+      version: 1,
+      conversations: [
+        {
+          bridgeSessionId: "concurrent-1",
+          projectKey: "/repo/concurrent",
+          canonicalCwd: "/repo/concurrent",
+          createdAt: "2026-04-05T10:00:00.000Z",
+          updatedAt: "2026-04-05T10:00:00.000Z",
+          status: "active",
+          mirrors: {},
+          lastWrittenOffsets: [],
+        },
+      ],
+    };
+    let saved: BridgeRegistry | undefined;
+    const lines: string[] = [];
+
+    const exitCode = await runCli(["link", "bridge-2", "/repo/new"], {
+      load: async () => staleRegistry,
+      save: async () => {
+        throw new Error(
+          "save() should not be called when updateRegistry is provided",
+        );
+      },
+      updateRegistry: async (mutate) => {
+        saved = mutate(liveRegistry);
+        return saved;
+      },
+      stdout(line) {
+        lines.push(line);
+      },
+    });
+
+    expect(exitCode).toBe(0);
+    expect(lines).toEqual(["linked bridge-2 -> /repo/new"]);
+    expect(saved?.conversations.map((c) => c.bridgeSessionId)).toEqual([
+      "concurrent-1",
+      "bridge-2",
+    ]);
+  });
 });

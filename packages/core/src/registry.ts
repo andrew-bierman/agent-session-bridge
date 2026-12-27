@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { dirname } from "./path-utils.js";
 import type {
   BridgeConversation,
@@ -46,16 +47,23 @@ export async function loadRegistry(
 export async function saveRegistry(
   registryPath: string,
   registry: BridgeRegistry,
-  fs: Pick<FileSystemLike, "mkdir" | "writeFile" | "rename">,
+  fs: Pick<FileSystemLike, "mkdir" | "writeFile" | "rename"> & {
+    unlink?: (path: string) => Promise<void>;
+  },
 ): Promise<void> {
-  const tempPath = `${registryPath}.tmp`;
+  const tempPath = `${registryPath}.${process.pid}.${randomUUID()}.tmp`;
   await fs.mkdir(dirname(registryPath), { recursive: true });
-  await fs.writeFile(
-    tempPath,
-    `${JSON.stringify(registry, null, 2)}\n`,
-    "utf8",
-  );
-  await fs.rename(tempPath, registryPath);
+  try {
+    await fs.writeFile(
+      tempPath,
+      `${JSON.stringify(registry, null, 2)}\n`,
+      "utf8",
+    );
+    await fs.rename(tempPath, registryPath);
+  } catch (error) {
+    await fs.unlink?.(tempPath).catch(() => {});
+    throw error;
+  }
 }
 
 export function findConversationByProjectKey(

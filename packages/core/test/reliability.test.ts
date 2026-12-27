@@ -5,6 +5,7 @@ import {
   nonBlockingMirrorWrite,
   recoverStaleLock,
   releaseLock,
+  summarizeHookResult,
   withRetry,
 } from "../src/index.js";
 
@@ -42,6 +43,30 @@ describe("reliability helpers", () => {
     ).resolves.toEqual({
       ok: false,
       error: "disk full",
+    });
+  });
+
+  it("summarizes hook sync results without embedding transcript chunks or registry", () => {
+    const summary = summarizeHookResult({
+      conversation: { bridgeSessionId: "bridge-1" },
+      snapshot: {
+        sourceTool: "claude",
+        sourceSessionId: "claude-1",
+        chunks: [{ message: { text: "secret transcript" } }],
+      },
+      registry: { version: 1, conversations: [] },
+      writes: [{ targetTool: "codex", appendedCount: 2 }],
+      skipped: false,
+    });
+
+    expect(summary).toEqual({
+      conversationId: "bridge-1",
+      sourceTool: "claude",
+      sourceSessionId: "claude-1",
+      chunkCount: 1,
+      writes: [{ targetTool: "codex", appendedCount: 2 }],
+      skipped: false,
+      reason: undefined,
     });
   });
 });

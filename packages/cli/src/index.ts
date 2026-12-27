@@ -34,6 +34,7 @@ import {
   syncSourceSessionToTargets,
   returnCodexTurnsToOpenCode,
   upsertConversation,
+  withRegistryWriteLock,
   hasCodexThreadIndexEntry,
   type BridgeConfig,
   type BridgeRegistry,
@@ -43,6 +44,9 @@ import {
 export interface CliDeps {
   load(): Promise<BridgeRegistry>;
   save(registry: BridgeRegistry): Promise<void>;
+  updateRegistry?(
+    mutate: (registry: BridgeRegistry) => BridgeRegistry,
+  ): Promise<BridgeRegistry>;
   stdout(line: string): void;
   cwd?: string;
   repoRoot?: string;
@@ -1511,20 +1515,33 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         homeDir,
       );
       if (conversation) {
-        const updated = upsertConversation(
-          registry,
-          setRepairState(conversation, {
-            status: "idle",
-            reason:
-              piSummary.filesTouched > 0 ||
-              claudeSummary.filesTouched > 0 ||
-              codexSummary.rowsIndexed > 0
-                ? `repaired ${piSummary.filesTouched} Pi, ${claudeSummary.filesTouched} Claude, and reindexed ${codexSummary.rowsIndexed} Codex mirrors`
-                : "repair scan found nothing to change",
-            updatedAt: new Date().toISOString(),
-          }),
-        );
-        await deps.save(updated);
+        const repairReason =
+          piSummary.filesTouched > 0 ||
+          claudeSummary.filesTouched > 0 ||
+          codexSummary.rowsIndexed > 0
+            ? `repaired ${piSummary.filesTouched} Pi, ${claudeSummary.filesTouched} Claude, and reindexed ${codexSummary.rowsIndexed} Codex mirrors`
+            : "repair scan found nothing to change";
+        const updatedAt = new Date().toISOString();
+        const applyRepairState = (currentRegistry: BridgeRegistry) => {
+          const latestConversation =
+            findConversationByBridgeSessionId(
+              currentRegistry,
+              conversation.bridgeSessionId,
+            ) ?? conversation;
+          return upsertConversation(
+            currentRegistry,
+            setRepairState(latestConversation, {
+              status: "idle",
+              reason: repairReason,
+              updatedAt,
+            }),
+          );
+        };
+        if (deps.updateRegistry) {
+          await deps.updateRegistry(applyRepairState);
+        } else {
+          await deps.save(applyRepairState(registry));
+        }
       }
       deps.stdout(
         `repair complete: scanned ${piSummary.filesScanned} Pi session files, ${claudeSummary.filesScanned} Claude session files, and ${codexSummary.mirrorsScanned} Codex mirrors; touched ${piSummary.filesTouched} Pi and ${claudeSummary.filesTouched} Claude; reindexed ${codexSummary.rowsIndexed} Codex mirrors; removed ${piSummary.entriesRemoved} bad Pi title entries; patched ${piSummary.assistantEntriesPatched} Pi assistant messages; removed ${claudeSummary.thinkingBlocksRemoved} empty Claude thinking blocks; found ${codexSummary.invalidThreadIds} Codex mirrors with legacy non-resumable ids and ${codexSummary.missingRollouts} missing rollout files`,
@@ -2055,17 +2072,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
     if (!dryRun) {
       const now = new Date().toISOString();
-      const next = upsertConversation(registry, {
-        bridgeSessionId,
-        projectKey,
-        canonicalCwd: projectKey,
-        createdAt: now,
-        updatedAt: now,
-        status: "active",
-        mirrors: {},
-        lastWrittenOffsets: [],
-      });
-      await deps.save(next);
+      const applyLink = (currentRegistry: BridgeRegistry) =>
+        upsertConversation(currentRegistry, {
+          bridgeSessionId,
+          projectKey,
+          canonicalCwd: projectKey,
+          createdAt: now,
+          updatedAt: now,
+          status: "active",
+          mirrors: {},
+          lastWrittenOffsets: [],
+        });
+      if (deps.updateRegistry) {
+        await deps.updateRegistry(applyLink);
+      } else {
+        await deps.save(applyLink(registry));
+      }
     }
     deps.stdout(
       `linked ${bridgeSessionId} -> ${projectKey}${dryRun ? " (dry-run)" : ""}`,
@@ -2111,6 +2133,23 @@ export async function main(): Promise<number> {
         },
         writeFile: fs.writeFile,
         rename: fs.rename,
+        unlink: fs.unlink,
+      }),
+    updateRegistry: (mutate) =>
+      withRegistryWriteLock(registryPath, async () => {
+        const latest = await loadRegistry(registryPath, {
+          readFile: fs.readFile,
+        });
+        const next = mutate(latest);
+        await saveRegistry(registryPath, next, {
+          mkdir: async (path, options) => {
+            await fs.mkdir(path, options);
+          },
+          writeFile: fs.writeFile,
+          rename: fs.rename,
+          unlink: fs.unlink,
+        });
+        return next;
       }),
     readFile: fs.readFile,
     writeFile: fs.writeFile,
