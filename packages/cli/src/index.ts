@@ -744,6 +744,122 @@ async function configurePiExtension(
   return settingsPath;
 }
 
+function removeBridgeHooks(
+  settings: Record<string, unknown>,
+  path: string,
+  predicate: (command: string) => boolean,
+): number {
+  const hooks = readHooksSection(settings, path);
+  let removed = 0;
+
+  for (const [event, entries] of Object.entries(hooks)) {
+    let matched = 0;
+    const retained = dropHookCommands(entries, (command) => {
+      const matches = predicate(command);
+      matched += matches ? 1 : 0;
+      return matches;
+    });
+    if (matched === 0) {
+      continue;
+    }
+    removed += matched;
+    if (retained.length > 0) {
+      hooks[event] = retained;
+    } else {
+      delete hooks[event];
+    }
+  }
+
+  if (removed > 0) {
+    settings.hooks = hooks;
+  }
+  return removed;
+}
+
+async function uninstallBridge(
+  homeDir: string,
+  runtimeRoot: string,
+  options: { dryRun: boolean; purge: boolean },
+  deps: Pick<CliDeps, "readFile" | "writeFile" | "lstat" | "rm" | "stdout">,
+): Promise<void> {
+  const claudePath = join(homeDir, ".claude", "settings.json");
+  const codexPath = join(homeDir, ".codex", "hooks.json");
+  const piPath = join(homeDir, ".pi", "agent", "settings.json");
+
+  // Read all three files before writing any of them, so one that cannot be
+  // parsed stops the uninstall without leaving it half done.
+  const claude = await readJsonObject(claudePath, deps);
+  const codex = await readJsonObject(codexPath, deps);
+  const pi = await readJsonObject(piPath, deps);
+
+  const claudeRemoved = claude
+    ? removeBridgeHooks(claude, claudePath, isBridgeClaudeHook)
+    : 0;
+  const codexRemoved = codex
+    ? removeBridgeHooks(codex, codexPath, isBridgeCodexHook)
+    : 0;
+  let piRemoved = 0;
+  if (pi && Array.isArray(pi.packages)) {
+    const packages: unknown[] = pi.packages;
+    const retained = packages.filter(
+      (value) => value !== resolvePiPackagePath(runtimeRoot),
+    );
+    piRemoved = packages.length - retained.length;
+    pi.packages = retained;
+  }
+
+  const verb = options.dryRun ? "would remove" : "removed";
+  for (const { label, path, settings, removed, noun } of [
+    {
+      label: "Claude Code",
+      path: claudePath,
+      settings: claude,
+      removed: claudeRemoved,
+      noun: "bridge hook",
+    },
+    {
+      label: "Codex",
+      path: codexPath,
+      settings: codex,
+      removed: codexRemoved,
+      noun: "bridge hook",
+    },
+    {
+      label: "Pi",
+      path: piPath,
+      settings: pi,
+      removed: piRemoved,
+      noun: "bridge package",
+    },
+  ]) {
+    if (removed === 0) {
+      deps.stdout(`${label}: no ${noun} in ${path}`);
+      continue;
+    }
+    if (!options.dryRun) {
+      await (deps.writeFile ?? fs.writeFile)(
+        path,
+        `${JSON.stringify(settings, null, 2)}\n`,
+        "utf8",
+      );
+    }
+    deps.stdout(
+      `${label}: ${verb} ${removed} ${noun}${removed === 1 ? "" : "s"} from ${path}`,
+    );
+  }
+
+  if (!(await pathExists(runtimeRoot, deps))) {
+    deps.stdout(`Runtime: nothing installed at ${runtimeRoot}`);
+  } else if (options.purge) {
+    if (!options.dryRun) {
+      await (deps.rm ?? fs.rm)(runtimeRoot, { force: true, recursive: true });
+    }
+    deps.stdout(`Runtime: ${verb} ${runtimeRoot}`);
+  } else {
+    deps.stdout(`Runtime: kept ${runtimeRoot} (use --purge to remove it)`);
+  }
+}
+
 async function writeBridgeConfig(
   homeDir: string,
   cwd: string,
@@ -1440,12 +1556,35 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const dryRun = hasFlag(restWithFlags, "--dry-run");
   const globalMode = hasFlag(restWithFlags, "--global");
   const importMode = hasFlag(restWithFlags, "--all") ? "--all" : "--latest";
-  const registry = await deps.load();
   const homeDir = resolveHomeDir(deps);
   const cwd = resolveCwd(deps, restWithFlags);
   const packageRoot = resolvePackageRoot(deps);
   const runtimeRoot = resolveRuntimeRoot(homeDir);
   const targetTools = parseTargetTools(restWithFlags);
+
+  // Uninstall never needs the registry, so a corrupt one cannot block it.
+  if (command === "uninstall") {
+    await uninstallBridge(
+      homeDir,
+      runtimeRoot,
+      { dryRun, purge: hasFlag(restWithFlags, "--purge") },
+      deps,
+    );
+    deps.stdout(
+      `Agent Session Bridge uninstall ${dryRun ? "(dry-run) " : ""}complete.`,
+    );
+    deps.stdout(
+      "Kept: bridge config, registry, and every Pi, Claude Code, and Codex session file.",
+    );
+    if (!dryRun) {
+      deps.stdout(
+        "Next steps: restart Pi, Claude Code, and Codex so they reload their integration settings.",
+      );
+    }
+    return 0;
+  }
+
+  const registry = await deps.load();
 
   if (!command || command === "list") {
     for (const conversation of registry.conversations) {
