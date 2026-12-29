@@ -330,6 +330,57 @@ async function readJsonFile<T>(
   }
 }
 
+/**
+ * Reads another tool's settings file. A missing or blank file is null; anything
+ * else that is not a JSON object throws, so callers never overwrite it.
+ */
+async function readJsonObject(
+  path: string,
+  deps: Pick<CliDeps, "readFile">,
+): Promise<Record<string, unknown> | null> {
+  const readFileImpl = deps.readFile ?? fs.readFile;
+  let raw: string;
+  try {
+    raw = await readFileImpl(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  if (!raw.trim()) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `Cannot parse ${path}: ${(error as Error).message}. Fix the file and try again.`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      `Expected a JSON object in ${path}. Fix the file and try again.`,
+    );
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function readHooksSection(
+  settings: Record<string, unknown>,
+  path: string,
+): Record<string, unknown> {
+  const hooks = settings.hooks ?? {};
+  if (typeof hooks !== "object" || Array.isArray(hooks)) {
+    throw new Error(
+      `Expected "hooks" to be an object in ${path}. Fix the file and try again.`,
+    );
+  }
+  return { ...(hooks as Record<string, unknown>) };
+}
+
 async function ensureSymlink(
   linkPath: string,
   targetPath: string,
@@ -404,13 +455,22 @@ async function installRuntimeBundle(
   return runtimeRoot;
 }
 
-function mergeHookArray(
+function isBridgeClaudeHook(command: string): boolean {
+  return (
+    command.includes("packages/claude-code") && command.includes("hook-cli.")
+  );
+}
+
+function isBridgeCodexHook(command: string): boolean {
+  return command.includes("packages/codex") && command.includes("hook-cli.");
+}
+
+/** Removes matching hook commands, and any entry that has no hooks left. */
+function dropHookCommands(
   current: unknown,
-  command: string,
   predicate?: (command: string) => boolean,
-  hookConfig: Record<string, unknown> = {},
 ): Array<Record<string, unknown>> {
-  const existing = (Array.isArray(current) ? current : [])
+  return (Array.isArray(current) ? current : [])
     .flatMap((entry) => {
       if (typeof entry !== "object" || entry === null) {
         return [];
@@ -449,6 +509,16 @@ function mergeHookArray(
       (entry): entry is Record<string, unknown> =>
         typeof entry === "object" && entry !== null,
     );
+}
+
+function mergeHookArray(
+  current: unknown,
+  command: string,
+  predicate?: (command: string) => boolean,
+  hookConfig: Record<string, unknown> = {},
+  entryShape: Record<string, unknown> = { matcher: "" },
+): Array<Record<string, unknown>> {
+  const existing = dropHookCommands(current, predicate);
   const alreadyPresent = existing.some((entry) => {
     if (typeof entry !== "object" || entry === null) {
       return false;
@@ -471,7 +541,7 @@ function mergeHookArray(
   return [
     ...existing,
     {
-      matcher: "",
+      ...entryShape,
       hooks: [
         {
           type: "command",
@@ -493,8 +563,6 @@ async function configureClaudeHooks(
   const mkdirImpl = deps.mkdir ?? fs.mkdir;
   const settingsPath = join(homeDir, ".claude", "settings.json");
   const hookCliPath = resolveClaudeHookCliPath(runtimeRoot);
-  const isBridgeClaudeHook = (command: string): boolean =>
-    command.includes("packages/claude-code") && command.includes("hook-cli.");
   let settings: Record<string, unknown> = {};
 
   try {
@@ -544,43 +612,42 @@ async function configureClaudeHooks(
 async function configureCodexHooks(
   homeDir: string,
   runtimeRoot: string,
-  deps: Pick<CliDeps, "writeFile" | "mkdir">,
+  deps: Pick<CliDeps, "readFile" | "writeFile" | "mkdir">,
 ): Promise<string> {
   const writeFileImpl = deps.writeFile ?? fs.writeFile;
   const mkdirImpl = deps.mkdir ?? fs.mkdir;
   const hooksPath = join(homeDir, ".codex", "hooks.json");
   const hookCliPath = resolveCodexHookCliPath(runtimeRoot);
 
-  const hooks = {
-    hooks: {
-      SessionStart: [
-        {
-          matcher: "startup|resume",
-          hooks: [
-            {
-              type: "command",
-              command: `bun ${hookCliPath} session-start`,
-              async: true,
-            },
-          ],
-        },
-      ],
-      Stop: [
-        {
-          hooks: [
-            {
-              type: "command",
-              command: `bun ${hookCliPath} stop`,
-              async: true,
-            },
-          ],
-        },
-      ],
-    },
-  };
+  const startCommand = `bun ${hookCliPath} session-start`;
+  const stopCommand = `bun ${hookCliPath} stop`;
+  const hooksFile = (await readJsonObject(hooksPath, deps)) ?? {};
+  const hooks = readHooksSection(hooksFile, hooksPath);
+
+  // Current bridge commands stay where they are: only stale ones are dropped,
+  // so re-running setup never reorders another tool's hooks.
+  hooks.SessionStart = mergeHookArray(
+    hooks.SessionStart,
+    startCommand,
+    (command) => isBridgeCodexHook(command) && command !== startCommand,
+    { async: true },
+    { matcher: "startup|resume" },
+  );
+  hooks.Stop = mergeHookArray(
+    hooks.Stop,
+    stopCommand,
+    (command) => isBridgeCodexHook(command) && command !== stopCommand,
+    { async: true },
+    {},
+  );
+  hooksFile.hooks = hooks;
 
   await mkdirImpl(dirname(hooksPath), { recursive: true });
-  await writeFileImpl(hooksPath, `${JSON.stringify(hooks, null, 2)}\n`, "utf8");
+  await writeFileImpl(
+    hooksPath,
+    `${JSON.stringify(hooksFile, null, 2)}\n`,
+    "utf8",
+  );
 
   return hooksPath;
 }
@@ -1364,6 +1431,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       await loadExistingConfig(homeDir, deps),
       cwd,
       globalMode,
+    );
+    // Check the Codex hooks before the first write, so a file that cannot be
+    // merged stops setup without leaving it half done.
+    const codexHooksPath = join(homeDir, ".codex", "hooks.json");
+    readHooksSection(
+      (await readJsonObject(codexHooksPath, deps)) ?? {},
+      codexHooksPath,
     );
     if (!dryRun) {
       await installRuntimeBundle(homeDir, packageRoot, deps);
