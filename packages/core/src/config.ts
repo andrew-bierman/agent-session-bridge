@@ -260,6 +260,10 @@ function readRedactionPatterns(
  * `enabledProjects` means "every project" and a lost `disabledProjects` entry
  * unblocks a project, so when a malformed list would widen what syncs, the
  * returned config has `optIn: false` instead.
+ *
+ * `directions` is merged over the defaults key by key, so a direction left out
+ * of a hand-written map takes its default, which is on for `pi->claude` and
+ * `claude->pi`. Set a direction to `false` to turn it off.
  */
 export function inspectBridgeConfig(value: unknown): BridgeConfigInspection {
   const defaults = createDefaultConfig();
