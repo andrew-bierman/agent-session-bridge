@@ -121,10 +121,14 @@ was written but not indexed.
 - **`0 conversations` or `0 rollouts found`**: check the data directory. The
   export script also reports 0 when `chat.db` cannot be read or `sqlite3` is not
   installed.
-- **`indexed: {"indexed":false,"reason":"missing-db"}`**: the `.codex` directory
-  has no `state_N.sqlite`. `missing-schema` means its `threads` table could not
-  be read.
+- **An `indexed:` line with `"indexed":false,"reason":"missing-db"`**: the
+  `.codex` directory has no `state_N.sqlite`. `missing-schema` means its
+  `threads` table could not be read. `"indexed":false` with no reason means the
+  row was not there after the write, for example because the database stayed
+  locked.
 - **The export script wrote a rollout but did not index it**: running it again
   skips the existing file without indexing it, although the message suggests a
-  retry. Fix the cause, delete the rollout that run wrote under
-  `<codex home>/sessions`, then run it again.
+  retry. Fix the cause, delete the rollout that run wrote, then run it again.
+  The file is under `<codex home>/sessions/YYYY/MM/DD` and is named
+  `rollout-<time>-<session id>.jsonl`, with the session id from that run's
+  `export -> codex <session id>` line.
