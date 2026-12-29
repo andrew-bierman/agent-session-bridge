@@ -17,6 +17,9 @@ bun scripts/containers/run.ts --no-build bun test containers/tests/codex.test.ts
 Output (JUnit and the artifacts of each scenario) lands in
 `~/.cache/agent-session-bridge/containers/<run>/out/`.
 
+To run the Omnigent exports these tests cover on your own sessions, see
+[docs/OMNIGENT.md](../docs/OMNIGENT.md).
+
 ## How it stays hermetic
 
 - Run with `--network=none`, a throwaway `HOME`, and one bind mount: the output
