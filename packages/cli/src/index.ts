@@ -693,8 +693,8 @@ async function configurePiExtension(
 
   const packages = Array.isArray(settings.packages)
     ? settings.packages.filter(
-        (value): value is string =>
-          typeof value === "string" && !isStaleLocalPiPackage(value),
+        (value: unknown) =>
+          typeof value !== "string" || !isStaleLocalPiPackage(value),
       )
     : [];
 
