@@ -128,6 +128,29 @@ describe("loading valid configs", () => {
     });
   }
 
+  it("loads a full config exactly as the strict loader did", async () => {
+    const serialized = serializeBridgeConfig({
+      ...createDefaultConfig(),
+      optIn: true,
+      enabledProjects: ["/repo/demo"],
+      disabledProjects: ["/repo/demo/private"],
+      redactionPatterns: [/secret/g, /token-\d+/iu],
+    });
+    const config = await loadValue(serialized);
+
+    // What the loader returned before it tolerated partial files.
+    expect(config).toEqual({
+      ...serialized,
+      redactionPatterns: serialized.redactionPatterns.map(
+        (pattern) => new RegExp(pattern.source, pattern.flags),
+      ),
+    });
+    expect(config.redactionPatterns.map(String)).toEqual([
+      "/secret/g",
+      "/token-\\d+/iu",
+    ]);
+  });
+
   it("keeps an explicitly empty redaction list empty", () => {
     const { config, warnings } = inspectBridgeConfig({
       ...fullConfig(),
