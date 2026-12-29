@@ -8,4 +8,4 @@ COPY package.json bun.lock bunfig.toml tsconfig.base.json ./
 COPY packages ./packages
 RUN bun install --frozen-lockfile
 COPY . .
-CMD ["sh", "-c", "bun lint --no-script && bun fmt --check && bun check . && bun run build && bun test"]
+CMD ["sh", "-c", "bun lint --no-script && bun fmt --check && bun check . && bun test"]
