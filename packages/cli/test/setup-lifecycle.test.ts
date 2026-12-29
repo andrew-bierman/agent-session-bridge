@@ -386,6 +386,24 @@ describe("project scope", () => {
   });
 });
 
+describe("a config with a malformed project list", () => {
+  it.each(["setup", "enable", "disable"])(
+    "stops %s before it saves over the list",
+    async (command) => {
+      const workspace = await makeWorkspace();
+      const content = '{ "optIn": true, "disabledProjects": "/private" }\n';
+      await mkdir(dirname(workspace.configPath), { recursive: true });
+      await writeFile(workspace.configPath, content, "utf8");
+
+      await expect(workspace.run(command)).rejects.toThrow(
+        workspace.configPath,
+      );
+
+      expect(await readFile(workspace.configPath, "utf8")).toBe(content);
+    },
+  );
+});
+
 describe("uninstall", () => {
   async function installBesideOtherTools(): Promise<{
     workspace: Workspace;
