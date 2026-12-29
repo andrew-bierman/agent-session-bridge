@@ -220,6 +220,32 @@ function mergeEnabledProject(
   };
 }
 
+function mergeDisabledProject(
+  config: BridgeConfig,
+  cwd: string,
+  globalMode: boolean,
+): BridgeConfig {
+  if (globalMode) {
+    return { ...config, optIn: false };
+  }
+  const enabledProjects = config.enabledProjects.filter(
+    (value) => value !== cwd,
+  );
+  // An empty list means "every project", so removing the last listed project
+  // has to opt out instead of widening the scope to global.
+  const removedLast =
+    config.enabledProjects.length > 0 && enabledProjects.length === 0;
+  return {
+    ...config,
+    optIn: config.optIn && !removedLast,
+    enabledProjects,
+    disabledProjects: uniqueBy(
+      [...config.disabledProjects, cwd],
+      (value) => value,
+    ),
+  };
+}
+
 async function loadExistingConfig(
   homeDir: string,
   deps: Pick<CliDeps, "readFile">,
@@ -1479,6 +1505,24 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     deps.stdout(
       `Bridge sync ${dryRun ? "would be enabled" : "enabled"} for ${
+        globalMode ? "all projects" : cwd
+      }.`,
+    );
+    deps.stdout(`Config: ${resolveConfigPath(homeDir)}`);
+    return 0;
+  }
+
+  if (command === "disable") {
+    const nextConfig = mergeDisabledProject(
+      await loadExistingConfig(homeDir, deps),
+      cwd,
+      globalMode,
+    );
+    if (!dryRun) {
+      await saveBridgeConfig(homeDir, nextConfig, deps);
+    }
+    deps.stdout(
+      `Bridge sync ${dryRun ? "would be disabled" : "disabled"} for ${
         globalMode ? "all projects" : cwd
       }.`,
     );
