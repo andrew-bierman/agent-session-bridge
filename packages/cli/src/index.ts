@@ -40,6 +40,7 @@ import {
   type BridgeRegistry,
   type ToolName,
 } from "../../core/src/index.js";
+import { usageLines } from "./help.js";
 
 export interface CliDeps {
   load(): Promise<BridgeRegistry>;
@@ -196,9 +197,13 @@ function mergeEnabledProject(
   cwd: string,
   globalMode: boolean,
 ): BridgeConfig {
-  const normalizedEnabled = globalMode
-    ? []
-    : uniqueBy([...config.enabledProjects, cwd], (value) => value);
+  // An opted-in config with no listed projects already covers every project;
+  // listing this one would narrow it and switch sync off everywhere else.
+  const alreadyGlobal = config.optIn && config.enabledProjects.length === 0;
+  const normalizedEnabled =
+    globalMode || alreadyGlobal
+      ? []
+      : uniqueBy([...config.enabledProjects, cwd], (value) => value);
   return {
     ...config,
     optIn: true,
@@ -213,6 +218,32 @@ function mergeEnabledProject(
       "codex->pi": true,
       "codex->claude": true,
     },
+  };
+}
+
+function mergeDisabledProject(
+  config: BridgeConfig,
+  cwd: string,
+  globalMode: boolean,
+): BridgeConfig {
+  if (globalMode) {
+    return { ...config, optIn: false };
+  }
+  const enabledProjects = config.enabledProjects.filter(
+    (value) => value !== cwd,
+  );
+  // An empty list means "every project", so removing the last listed project
+  // has to opt out instead of widening the scope to global.
+  const removedLast =
+    config.enabledProjects.length > 0 && enabledProjects.length === 0;
+  return {
+    ...config,
+    optIn: config.optIn && !removedLast,
+    enabledProjects,
+    disabledProjects: uniqueBy(
+      [...config.disabledProjects, cwd],
+      (value) => value,
+    ),
   };
 }
 
@@ -330,6 +361,57 @@ async function readJsonFile<T>(
   }
 }
 
+/**
+ * Reads another tool's settings file. A missing or blank file is null; anything
+ * else that is not a JSON object throws, so callers never overwrite it.
+ */
+async function readJsonObject(
+  path: string,
+  deps: Pick<CliDeps, "readFile">,
+): Promise<Record<string, unknown> | null> {
+  const readFileImpl = deps.readFile ?? fs.readFile;
+  let raw: string;
+  try {
+    raw = await readFileImpl(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  if (!raw.trim()) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(
+      `Cannot parse ${path}: ${(error as Error).message}. Fix the file and try again.`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      `Expected a JSON object in ${path}. Fix the file and try again.`,
+    );
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function readHooksSection(
+  settings: Record<string, unknown>,
+  path: string,
+): Record<string, unknown> {
+  const hooks = settings.hooks ?? {};
+  if (typeof hooks !== "object" || Array.isArray(hooks)) {
+    throw new Error(
+      `Expected "hooks" to be an object in ${path}. Fix the file and try again.`,
+    );
+  }
+  return { ...(hooks as Record<string, unknown>) };
+}
+
 async function ensureSymlink(
   linkPath: string,
   targetPath: string,
@@ -404,13 +486,22 @@ async function installRuntimeBundle(
   return runtimeRoot;
 }
 
-function mergeHookArray(
+function isBridgeClaudeHook(command: string): boolean {
+  return (
+    command.includes("packages/claude-code") && command.includes("hook-cli.")
+  );
+}
+
+function isBridgeCodexHook(command: string): boolean {
+  return command.includes("packages/codex") && command.includes("hook-cli.");
+}
+
+/** Removes matching hook commands, and any entry that has no hooks left. */
+function dropHookCommands(
   current: unknown,
-  command: string,
   predicate?: (command: string) => boolean,
-  hookConfig: Record<string, unknown> = {},
 ): Array<Record<string, unknown>> {
-  const existing = (Array.isArray(current) ? current : [])
+  return (Array.isArray(current) ? current : [])
     .flatMap((entry) => {
       if (typeof entry !== "object" || entry === null) {
         return [];
@@ -449,6 +540,16 @@ function mergeHookArray(
       (entry): entry is Record<string, unknown> =>
         typeof entry === "object" && entry !== null,
     );
+}
+
+function mergeHookArray(
+  current: unknown,
+  command: string,
+  predicate?: (command: string) => boolean,
+  hookConfig: Record<string, unknown> = {},
+  entryShape: Record<string, unknown> = { matcher: "" },
+): Array<Record<string, unknown>> {
+  const existing = dropHookCommands(current, predicate);
   const alreadyPresent = existing.some((entry) => {
     if (typeof entry !== "object" || entry === null) {
       return false;
@@ -471,7 +572,7 @@ function mergeHookArray(
   return [
     ...existing,
     {
-      matcher: "",
+      ...entryShape,
       hooks: [
         {
           type: "command",
@@ -493,8 +594,6 @@ async function configureClaudeHooks(
   const mkdirImpl = deps.mkdir ?? fs.mkdir;
   const settingsPath = join(homeDir, ".claude", "settings.json");
   const hookCliPath = resolveClaudeHookCliPath(runtimeRoot);
-  const isBridgeClaudeHook = (command: string): boolean =>
-    command.includes("packages/claude-code") && command.includes("hook-cli.");
   let settings: Record<string, unknown> = {};
 
   try {
@@ -544,43 +643,42 @@ async function configureClaudeHooks(
 async function configureCodexHooks(
   homeDir: string,
   runtimeRoot: string,
-  deps: Pick<CliDeps, "writeFile" | "mkdir">,
+  deps: Pick<CliDeps, "readFile" | "writeFile" | "mkdir">,
 ): Promise<string> {
   const writeFileImpl = deps.writeFile ?? fs.writeFile;
   const mkdirImpl = deps.mkdir ?? fs.mkdir;
   const hooksPath = join(homeDir, ".codex", "hooks.json");
   const hookCliPath = resolveCodexHookCliPath(runtimeRoot);
 
-  const hooks = {
-    hooks: {
-      SessionStart: [
-        {
-          matcher: "startup|resume",
-          hooks: [
-            {
-              type: "command",
-              command: `bun ${hookCliPath} session-start`,
-              async: true,
-            },
-          ],
-        },
-      ],
-      Stop: [
-        {
-          hooks: [
-            {
-              type: "command",
-              command: `bun ${hookCliPath} stop`,
-              async: true,
-            },
-          ],
-        },
-      ],
-    },
-  };
+  const startCommand = `bun ${hookCliPath} session-start`;
+  const stopCommand = `bun ${hookCliPath} stop`;
+  const hooksFile = (await readJsonObject(hooksPath, deps)) ?? {};
+  const hooks = readHooksSection(hooksFile, hooksPath);
+
+  // Current bridge commands stay where they are: only stale ones are dropped,
+  // so re-running setup never reorders another tool's hooks.
+  hooks.SessionStart = mergeHookArray(
+    hooks.SessionStart,
+    startCommand,
+    (command) => isBridgeCodexHook(command) && command !== startCommand,
+    { async: true },
+    { matcher: "startup|resume" },
+  );
+  hooks.Stop = mergeHookArray(
+    hooks.Stop,
+    stopCommand,
+    (command) => isBridgeCodexHook(command) && command !== stopCommand,
+    { async: true },
+    {},
+  );
+  hooksFile.hooks = hooks;
 
   await mkdirImpl(dirname(hooksPath), { recursive: true });
-  await writeFileImpl(hooksPath, `${JSON.stringify(hooks, null, 2)}\n`, "utf8");
+  await writeFileImpl(
+    hooksPath,
+    `${JSON.stringify(hooksFile, null, 2)}\n`,
+    "utf8",
+  );
 
   return hooksPath;
 }
@@ -626,8 +724,8 @@ async function configurePiExtension(
 
   const packages = Array.isArray(settings.packages)
     ? settings.packages.filter(
-        (value): value is string =>
-          typeof value === "string" && !isStaleLocalPiPackage(value),
+        (value: unknown) =>
+          typeof value !== "string" || !isStaleLocalPiPackage(value),
       )
     : [];
 
@@ -645,6 +743,122 @@ async function configurePiExtension(
   await rmImpl(legacyExtensionPath, { force: true, recursive: true });
 
   return settingsPath;
+}
+
+function removeBridgeHooks(
+  settings: Record<string, unknown>,
+  path: string,
+  predicate: (command: string) => boolean,
+): number {
+  const hooks = readHooksSection(settings, path);
+  let removed = 0;
+
+  for (const [event, entries] of Object.entries(hooks)) {
+    let matched = 0;
+    const retained = dropHookCommands(entries, (command) => {
+      const matches = predicate(command);
+      matched += matches ? 1 : 0;
+      return matches;
+    });
+    if (matched === 0) {
+      continue;
+    }
+    removed += matched;
+    if (retained.length > 0) {
+      hooks[event] = retained;
+    } else {
+      delete hooks[event];
+    }
+  }
+
+  if (removed > 0) {
+    settings.hooks = hooks;
+  }
+  return removed;
+}
+
+async function uninstallBridge(
+  homeDir: string,
+  runtimeRoot: string,
+  options: { dryRun: boolean; purge: boolean },
+  deps: Pick<CliDeps, "readFile" | "writeFile" | "lstat" | "rm" | "stdout">,
+): Promise<void> {
+  const claudePath = join(homeDir, ".claude", "settings.json");
+  const codexPath = join(homeDir, ".codex", "hooks.json");
+  const piPath = join(homeDir, ".pi", "agent", "settings.json");
+
+  // Read all three files before writing any of them, so one that cannot be
+  // parsed stops the uninstall without leaving it half done.
+  const claude = await readJsonObject(claudePath, deps);
+  const codex = await readJsonObject(codexPath, deps);
+  const pi = await readJsonObject(piPath, deps);
+
+  const claudeRemoved = claude
+    ? removeBridgeHooks(claude, claudePath, isBridgeClaudeHook)
+    : 0;
+  const codexRemoved = codex
+    ? removeBridgeHooks(codex, codexPath, isBridgeCodexHook)
+    : 0;
+  let piRemoved = 0;
+  if (pi && Array.isArray(pi.packages)) {
+    const packages: unknown[] = pi.packages;
+    const retained = packages.filter(
+      (value) => value !== resolvePiPackagePath(runtimeRoot),
+    );
+    piRemoved = packages.length - retained.length;
+    pi.packages = retained;
+  }
+
+  const verb = options.dryRun ? "would remove" : "removed";
+  for (const { label, path, settings, removed, noun } of [
+    {
+      label: "Claude Code",
+      path: claudePath,
+      settings: claude,
+      removed: claudeRemoved,
+      noun: "bridge hook",
+    },
+    {
+      label: "Codex",
+      path: codexPath,
+      settings: codex,
+      removed: codexRemoved,
+      noun: "bridge hook",
+    },
+    {
+      label: "Pi",
+      path: piPath,
+      settings: pi,
+      removed: piRemoved,
+      noun: "bridge package",
+    },
+  ]) {
+    if (removed === 0) {
+      deps.stdout(`${label}: no ${noun} in ${path}`);
+      continue;
+    }
+    if (!options.dryRun) {
+      await (deps.writeFile ?? fs.writeFile)(
+        path,
+        `${JSON.stringify(settings, null, 2)}\n`,
+        "utf8",
+      );
+    }
+    deps.stdout(
+      `${label}: ${verb} ${removed} ${noun}${removed === 1 ? "" : "s"} from ${path}`,
+    );
+  }
+
+  if (!(await pathExists(runtimeRoot, deps))) {
+    deps.stdout(`Runtime: nothing installed at ${runtimeRoot}`);
+  } else if (options.purge) {
+    if (!options.dryRun) {
+      await (deps.rm ?? fs.rm)(runtimeRoot, { force: true, recursive: true });
+    }
+    deps.stdout(`Runtime: ${verb} ${runtimeRoot}`);
+  } else {
+    deps.stdout(`Runtime: kept ${runtimeRoot} (use --purge to remove it)`);
+  }
 }
 
 async function writeBridgeConfig(
@@ -1337,18 +1551,61 @@ async function repairCodexMirrorIndexForProject(
   };
 }
 
+async function readCliVersion(deps: CliDeps): Promise<string> {
+  const manifest = await readJsonFile<{ version?: string }>(
+    join(resolvePackageRoot(deps), "package.json"),
+    deps,
+  );
+  return manifest?.version ?? "unknown";
+}
+
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const [command, ...restWithFlags] = argv;
+
+  // Answered before the registry loads, so a corrupt one cannot block them.
+  // A help flag after a command wins too: `setup --help` must not run setup.
+  if (command === "help" || hasFlag(argv, "--help") || hasFlag(argv, "-h")) {
+    usageLines().forEach((line) => deps.stdout(line));
+    return 0;
+  }
+  if (command === "--version" || command === "-V") {
+    deps.stdout(await readCliVersion(deps));
+    return 0;
+  }
+
   const rest = withoutFlags(restWithFlags);
   const dryRun = hasFlag(restWithFlags, "--dry-run");
   const globalMode = hasFlag(restWithFlags, "--global");
   const importMode = hasFlag(restWithFlags, "--all") ? "--all" : "--latest";
-  const registry = await deps.load();
   const homeDir = resolveHomeDir(deps);
   const cwd = resolveCwd(deps, restWithFlags);
   const packageRoot = resolvePackageRoot(deps);
   const runtimeRoot = resolveRuntimeRoot(homeDir);
   const targetTools = parseTargetTools(restWithFlags);
+
+  // Uninstall never needs the registry, so a corrupt one cannot block it.
+  if (command === "uninstall") {
+    await uninstallBridge(
+      homeDir,
+      runtimeRoot,
+      { dryRun, purge: hasFlag(restWithFlags, "--purge") },
+      deps,
+    );
+    deps.stdout(
+      `Agent Session Bridge uninstall ${dryRun ? "(dry-run) " : ""}complete.`,
+    );
+    deps.stdout(
+      "Kept: bridge config, registry, and every Pi, Claude Code, and Codex session file.",
+    );
+    if (!dryRun) {
+      deps.stdout(
+        "Next steps: restart Pi, Claude Code, and Codex so they reload their integration settings.",
+      );
+    }
+    return 0;
+  }
+
+  const registry = await deps.load();
 
   if (!command || command === "list") {
     for (const conversation of registry.conversations) {
@@ -1365,6 +1622,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       cwd,
       globalMode,
     );
+    // Check the Codex hooks before the first write, so a file that cannot be
+    // merged stops setup without leaving it half done.
+    const codexHooksPath = join(homeDir, ".codex", "hooks.json");
+    readHooksSection(
+      (await readJsonObject(codexHooksPath, deps)) ?? {},
+      codexHooksPath,
+    );
     if (!dryRun) {
       await installRuntimeBundle(homeDir, packageRoot, deps);
       await saveBridgeConfig(homeDir, nextConfig, deps);
@@ -1376,7 +1640,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.stdout(
       `Agent Session Bridge setup ${dryRun ? "(dry-run) " : ""}complete.`,
     );
-    deps.stdout(`Project scope: ${globalMode ? "global" : cwd}`);
+    deps.stdout(
+      `Project scope: ${nextConfig.enabledProjects.length === 0 ? "global" : cwd}`,
+    );
     deps.stdout(`Config: ${resolveConfigPath(homeDir)}`);
     deps.stdout(`Runtime: ${runtimeRoot}`);
     deps.stdout(`Pi: ${join(homeDir, ".pi", "agent", "settings.json")}`);
@@ -1399,6 +1665,24 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     deps.stdout(
       `Bridge sync ${dryRun ? "would be enabled" : "enabled"} for ${
+        globalMode ? "all projects" : cwd
+      }.`,
+    );
+    deps.stdout(`Config: ${resolveConfigPath(homeDir)}`);
+    return 0;
+  }
+
+  if (command === "disable") {
+    const nextConfig = mergeDisabledProject(
+      await loadExistingConfig(homeDir, deps),
+      cwd,
+      globalMode,
+    );
+    if (!dryRun) {
+      await saveBridgeConfig(homeDir, nextConfig, deps);
+    }
+    deps.stdout(
+      `Bridge sync ${dryRun ? "would be disabled" : "disabled"} for ${
         globalMode ? "all projects" : cwd
       }.`,
     );
@@ -2112,6 +2396,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   }
 
   deps.stdout(`unknown command: ${command}`);
+  usageLines().forEach((line) => deps.stdout(line));
   return 1;
 }
 

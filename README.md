@@ -90,11 +90,14 @@ Main commands:
 
 - `setup`: install Pi, Claude Code, and Codex integration for the current repo
 - `enable`: enable sync for the current repo or globally
+- `disable`: turn sync off for the current repo, or everywhere with `--global`
+- `uninstall`: remove the bridge from Pi, Claude Code, and Codex settings
 - `doctor`: read-only health check for bridge config, installed integrations, hook status, and registry links for the current repo
 - `repair`: rewrite already-existing mirrored Pi or Claude session files for the current repo when imported history needs cleanup
 - `import`: backfill foreign sessions into selected target tools with `--latest` or `--all`
 - `list`: show registry conversations
 - `audit`: dump the local bridge registry
+- `help`: show every command and its options (also `--help`); `--version` prints the version
 
 Examples:
 
@@ -108,6 +111,9 @@ agent-session-bridge import --tool codex --all
 
 ### Command Semantics
 
+- `setup` merges its hooks into the existing Claude Code and Codex hook files and leaves other tools' hooks in place.
+- `setup` and `enable` keep a global opt-in global when run inside one repo.
+- `disable` on the only enabled repo turns sync off entirely, because an empty `enabledProjects` list means every project.
 - `doctor` does not import, repair, or create links.
 - `doctor` reports bridge registry conversations linked to the current repo, not the total number of raw session files on disk.
 - `repair` only cleans mirrored Pi and Claude session files that already exist for the current repo.
@@ -121,6 +127,25 @@ Typical recovery flow:
 1. Run `agent-session-bridge doctor` to confirm setup, config, and hook health.
 2. Run `agent-session-bridge import --tool <target> --all` to backfill older sessions into a target tool.
 3. Run `agent-session-bridge repair` only if imported Pi or Claude transcripts need cleanup afterward.
+
+### Removing the Bridge
+
+To pause sync and keep the integration installed, run `disable` in a repo, or
+`disable --global` for all of them. `enable` turns it back on.
+
+To remove the integration:
+
+```bash
+agent-session-bridge uninstall --dry-run
+agent-session-bridge uninstall --purge
+```
+
+`uninstall` removes the bridge hooks from `~/.claude/settings.json` and
+`~/.codex/hooks.json`, and the bridge package from
+`~/.pi/agent/settings.json`. Other tools' entries stay. `--purge` also deletes
+`~/.agent-session-bridge/runtime`. The bridge config, the registry, and all
+session files are kept, so running `setup` again picks up where you left off.
+Restart the three agents afterward so they reload their settings.
 
 ## How It Works
 
