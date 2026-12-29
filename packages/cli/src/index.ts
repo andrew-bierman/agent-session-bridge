@@ -250,10 +250,13 @@ function mergeDisabledProject(
 async function loadExistingConfig(
   homeDir: string,
   deps: Pick<CliDeps, "readFile">,
+  options?: { forWrite: boolean },
 ): Promise<BridgeConfig> {
-  return loadBridgeConfig(resolveConfigPath(homeDir), {
-    readFile: deps.readFile ?? fs.readFile,
-  });
+  return loadBridgeConfig(
+    resolveConfigPath(homeDir),
+    { readFile: deps.readFile ?? fs.readFile },
+    options,
+  );
 }
 
 async function saveBridgeConfig(
@@ -1618,7 +1621,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   if (command === "setup") {
     const nextConfig = mergeEnabledProject(
-      await loadExistingConfig(homeDir, deps),
+      await loadExistingConfig(homeDir, deps, { forWrite: true }),
       cwd,
       globalMode,
     );
@@ -1656,7 +1659,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   if (command === "enable") {
     const nextConfig = mergeEnabledProject(
-      await loadExistingConfig(homeDir, deps),
+      await loadExistingConfig(homeDir, deps, { forWrite: true }),
       cwd,
       globalMode,
     );
@@ -1674,7 +1677,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   if (command === "disable") {
     const nextConfig = mergeDisabledProject(
-      await loadExistingConfig(homeDir, deps),
+      await loadExistingConfig(homeDir, deps, { forWrite: true }),
       cwd,
       globalMode,
     );

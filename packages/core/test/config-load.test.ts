@@ -78,17 +78,16 @@ describe("loading partial configs", () => {
     expect(shouldSyncDirection(config, "codex", "claude")).toBe(false);
   });
 
-  it("merges a partial directions map over the defaults", async () => {
+  it("turns on only what a partial directions map sets to true", async () => {
     const config = await loadValue({
       optIn: true,
-      directions: { "codex->claude": true, "pi->claude": false },
+      directions: { "codex->claude": true },
     });
 
-    expect(config.directions).toEqual({
-      ...createDefaultConfig().directions,
-      "codex->claude": true,
-      "pi->claude": false,
-    });
+    expect(shouldSyncDirection(config, "codex", "claude")).toBe(true);
+    // On by default, but left out of this map.
+    expect(shouldSyncDirection(config, "pi", "claude")).toBe(false);
+    expect(shouldSyncDirection(config, "claude", "pi")).toBe(false);
   });
 
   it("returns the defaults when the file does not exist", async () => {
@@ -209,9 +208,12 @@ describe("loading malformed fields", () => {
       },
     });
 
-    expect(config.directions).toEqual(createDefaultConfig().directions);
+    expect(config.directions).toEqual({
+      ...createDefaultConfig().directions,
+      "pi->claude": false,
+    });
     expect(warnings).toEqual([
-      'directions["pi->claude"] must be a boolean, got string; using the default (true)',
+      'directions["pi->claude"] must be a boolean, got string; treated as false',
       'directions["opencode->claude"] is not a known direction; ignored',
     ]);
   });
@@ -262,6 +264,30 @@ describe("loading malformed fields", () => {
       expect(warnings).toHaveLength(1);
       expect(deserializeBridgeConfig(value)).toEqual(createDefaultConfig());
     }
+  });
+});
+
+describe("loading a config that will be saved", () => {
+  const load = (value: unknown) =>
+    loadBridgeConfig(
+      configPath,
+      { readFile: async () => JSON.stringify(value) },
+      { forWrite: true },
+    );
+
+  it("refuses a project list that saving would truncate", async () => {
+    for (const lists of [
+      { disabledProjects: "/repo/private" },
+      { enabledProjects: ["/repo", 42] },
+    ]) {
+      const error = await captureError(load({ ...fullConfig(), ...lists }));
+
+      expect(error).toBeInstanceOf(BridgeConfigError);
+    }
+  });
+
+  it("accepts a partial file", async () => {
+    expect((await load({ optIn: true })).optIn).toBe(true);
   });
 });
 

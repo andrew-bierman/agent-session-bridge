@@ -30,6 +30,8 @@ export interface BridgeConfigInspection {
   config: BridgeConfig;
   /** One message per field or entry that was ignored or defaulted. */
   warnings: string[];
+  /** A project list could not be fully read, so saving `config` would lose it. */
+  malformedProjectLists: boolean;
 }
 
 /** The config file exists but cannot be interpreted as a config at all. */
@@ -173,19 +175,18 @@ function readDirections(
     return defaults;
   }
 
+  // A map that is present is the whole choice: a direction it does not turn on
+  // stays off, as it did before this file was read leniently.
   const directions = { ...defaults };
   for (const key of Object.keys(defaults) as HookDirection[]) {
     const enabled = Object.hasOwn(value, key) ? value[key] : undefined;
-    if (typeof enabled === "boolean") {
-      directions[key] = enabled;
-    } else {
+    directions[key] = enabled === true;
+    if (typeof enabled !== "boolean") {
       const problem =
         enabled === undefined
           ? "is missing"
           : `must be a boolean, got ${describeType(enabled)}`;
-      warnings.push(
-        `directions["${key}"] ${problem}; using the default (${defaults[key]})`,
-      );
+      warnings.push(`directions["${key}"] ${problem}; treated as false`);
     }
   }
   for (const key of Object.keys(value)) {
@@ -261,9 +262,8 @@ function readRedactionPatterns(
  * unblocks a project, so when a malformed list would widen what syncs, the
  * returned config has `optIn: false` instead.
  *
- * `directions` is merged over the defaults key by key, so a direction left out
- * of a hand-written map takes its default, which is on for `pi->claude` and
- * `claude->pi`. Set a direction to `false` to turn it off.
+ * A config with no `directions` map takes the default directions. In a map that
+ * is present, only the directions set to `true` are on.
  */
 export function inspectBridgeConfig(value: unknown): BridgeConfigInspection {
   const defaults = createDefaultConfig();
@@ -273,6 +273,7 @@ export function inspectBridgeConfig(value: unknown): BridgeConfigInspection {
       warnings: [
         `config must be an object, got ${describeType(value)}; using the defaults`,
       ],
+      malformedProjectLists: false,
     };
   }
 
@@ -337,6 +338,7 @@ export function inspectBridgeConfig(value: unknown): BridgeConfigInspection {
       redactionPatterns,
     },
     warnings,
+    malformedProjectLists: enabled.malformed || disabled.malformed,
   };
 }
 
@@ -347,6 +349,8 @@ export function deserializeBridgeConfig(value: unknown): BridgeConfig {
 export async function loadBridgeConfig(
   configPath: string,
   fs: { readFile(path: string, encoding: BufferEncoding): Promise<string> },
+  /** Set by callers that save the result: saving must not drop projects. */
+  { forWrite = false }: { forWrite?: boolean } = {},
 ): Promise<BridgeConfig> {
   let raw: string;
   try {
@@ -373,5 +377,12 @@ export async function loadBridgeConfig(
       `the top level must be an object, got ${describeType(value)}`,
     );
   }
-  return deserializeBridgeConfig(value);
+  const { config, malformedProjectLists } = inspectBridgeConfig(value);
+  if (forWrite && malformedProjectLists) {
+    throw new BridgeConfigError(
+      configPath,
+      "enabledProjects and disabledProjects must be arrays of paths, and saving now would drop the entries that are not",
+    );
+  }
+  return config;
 }
