@@ -196,9 +196,13 @@ function mergeEnabledProject(
   cwd: string,
   globalMode: boolean,
 ): BridgeConfig {
-  const normalizedEnabled = globalMode
-    ? []
-    : uniqueBy([...config.enabledProjects, cwd], (value) => value);
+  // An opted-in config with no listed projects already covers every project;
+  // listing this one would narrow it and switch sync off everywhere else.
+  const alreadyGlobal = config.optIn && config.enabledProjects.length === 0;
+  const normalizedEnabled =
+    globalMode || alreadyGlobal
+      ? []
+      : uniqueBy([...config.enabledProjects, cwd], (value) => value);
   return {
     ...config,
     optIn: true,
@@ -1450,7 +1454,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.stdout(
       `Agent Session Bridge setup ${dryRun ? "(dry-run) " : ""}complete.`,
     );
-    deps.stdout(`Project scope: ${globalMode ? "global" : cwd}`);
+    deps.stdout(
+      `Project scope: ${nextConfig.enabledProjects.length === 0 ? "global" : cwd}`,
+    );
     deps.stdout(`Config: ${resolveConfigPath(homeDir)}`);
     deps.stdout(`Runtime: ${runtimeRoot}`);
     deps.stdout(`Pi: ${join(homeDir, ".pi", "agent", "settings.json")}`);
