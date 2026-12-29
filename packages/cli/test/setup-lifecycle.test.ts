@@ -365,6 +365,20 @@ describe("project scope", () => {
     expect(await load(workspace)).toEqual({ ...before, optIn: false });
   });
 
+  it("restores a global opt-in with enable --global after disable --global", async () => {
+    const workspace = await makeWorkspace();
+    await workspace.run("enable", "--global");
+    const before = await readFile(workspace.configPath, "utf8");
+
+    await workspace.run("disable", "--global");
+    const disabled = await load(workspace);
+    expect(isProjectEnabled(disabled, workspace.projectDir)).toBe(false);
+    expect(isProjectEnabled(disabled, workspace.otherProjectDir)).toBe(false);
+
+    await workspace.run("enable", "--global");
+    expect(await readFile(workspace.configPath, "utf8")).toBe(before);
+  });
+
   it("previews disable without writing", async () => {
     const workspace = await makeWorkspace();
     await workspace.run("enable");
@@ -429,6 +443,30 @@ describe("uninstall", () => {
     expect(doctor.output).toContain("WARN pi: missing package registration");
     expect(doctor.output).toContain("WARN claude: missing bridge hooks");
     expect(doctor.output).toContain("WARN codex: missing bridge hooks");
+  });
+
+  it("removes a stale bridge hook that shares an entry with another tool's hook", async () => {
+    const workspace = await makeWorkspace();
+    const stale =
+      "node /old/checkout/packages/claude-code/dist/hook-cli.js stop";
+    const other = { type: "command", command: "other-tool claude-stop" };
+    await writeJson(workspace.claudePath, {
+      hooks: {
+        Stop: [
+          { matcher: "", hooks: [{ type: "command", command: stale }, other] },
+        ],
+      },
+    });
+
+    const { exitCode, output } = await workspace.run("uninstall");
+
+    expect(exitCode).toBe(0);
+    expect(output).toContain(
+      `Claude Code: removed 1 bridge hook from ${workspace.claudePath}`,
+    );
+    expect(await readJson<unknown>(workspace.claudePath)).toEqual({
+      hooks: { Stop: [{ matcher: "", hooks: [other] }] },
+    });
   });
 
   it("purges only the runtime with --purge", async () => {
