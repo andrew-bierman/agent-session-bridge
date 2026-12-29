@@ -40,6 +40,7 @@ import {
   type BridgeRegistry,
   type ToolName,
 } from "../../core/src/index.js";
+import { usageLines } from "./help.js";
 
 export interface CliDeps {
   load(): Promise<BridgeRegistry>;
@@ -1550,8 +1551,28 @@ async function repairCodexMirrorIndexForProject(
   };
 }
 
+async function readCliVersion(deps: CliDeps): Promise<string> {
+  const manifest = await readJsonFile<{ version?: string }>(
+    join(resolvePackageRoot(deps), "package.json"),
+    deps,
+  );
+  return manifest?.version ?? "unknown";
+}
+
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const [command, ...restWithFlags] = argv;
+
+  // Answered before the registry loads, so a corrupt one cannot block them.
+  // A help flag after a command wins too: `setup --help` must not run setup.
+  if (command === "help" || hasFlag(argv, "--help") || hasFlag(argv, "-h")) {
+    usageLines().forEach((line) => deps.stdout(line));
+    return 0;
+  }
+  if (command === "--version" || command === "-V") {
+    deps.stdout(await readCliVersion(deps));
+    return 0;
+  }
+
   const rest = withoutFlags(restWithFlags);
   const dryRun = hasFlag(restWithFlags, "--dry-run");
   const globalMode = hasFlag(restWithFlags, "--global");
@@ -2375,6 +2396,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   }
 
   deps.stdout(`unknown command: ${command}`);
+  usageLines().forEach((line) => deps.stdout(line));
   return 1;
 }
 
