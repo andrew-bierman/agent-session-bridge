@@ -4,10 +4,12 @@
 
 ```bash
 bun install
-bun run build
 bun test
 bun check .
 ```
+
+There is no build step: the CLI, hooks and packages run on Bun straight from
+their TypeScript source.
 
 ## Workflow
 
